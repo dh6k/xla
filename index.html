@@ -1,0 +1,734 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale-1.0">
+    <title>Webapp Xử lý ảnh Tổng hợp (v11)</title>
+    <script src="./opencv.js"></script>
+    <script src="./jszip.min.js"></script>
+    <script src="./FileSaver.min.js"></script>
+    
+    <style>
+        :root {
+            --primary-color: #005f73;
+            --secondary-color: #0a9396;
+            --bg-color: #e9d8a6;
+            --panel-bg: #ffffff;
+            --text-color: #001219;
+            --border-color: #eee;
+        }
+        body { 
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif; 
+            background-color: var(--bg-color); 
+            margin: 0; 
+            padding: 20px;
+            color: var(--text-color);
+        }
+        .container {
+            max-width: 1200px;
+            margin: 0 auto;
+            background-color: var(--panel-bg);
+            border-radius: 12px;
+            box-shadow: 0 10px 30px rgba(0,0,0,0.1);
+            overflow: hidden;
+        }
+        .header {
+            padding: 20px;
+            border-bottom: 1px solid var(--border-color);
+            background-color: #fdfdfd;
+            display: flex;
+            flex-wrap: wrap;
+            gap: 10px;
+            align-items: center;
+        }
+        #status { font-weight: bold; margin-left: 10px; }
+        
+        /* THÊM MỤC CHỈ DẪN */
+        .instructions {
+            padding: 15px 20px;
+            background-color: #fefbec;
+            border-bottom: 1px solid var(--border-color);
+        }
+        .instructions h3 {
+            margin: 0 0 10px 0;
+            color: var(--primary-color);
+        }
+        .instructions p {
+            margin: 5px 0 0 0;
+            color: #555;
+        }
+        .instructions .warning {
+            color: #d9534f;
+            font-weight: bold;
+        }
+        
+        /* DÙNG <details> ĐỂ TỐI ƯU RAM */
+        .gallery-section {
+            padding: 0 20px 20px 20px;
+            border-top: 5px solid var(--bg-color);
+        }
+        .gallery-section summary {
+            font-size: 1.8em;
+            font-weight: bold;
+            color: var(--primary-color);
+            border-bottom: 2px solid var(--secondary-color);
+            padding: 20px 0 10px 0;
+            cursor: pointer;
+            list-style: none; /* Bỏ mũi tên tam giác mặc định */
+        }
+        .gallery-section summary::before {
+            content: '▶ '; /* Thêm biểu tượng mũi tên */
+            font-size: 0.8em;
+            margin-right: 5px;
+            display: inline-block;
+            transition: transform 0.2s ease-in-out;
+        }
+        details[open] > summary::before {
+            transform: rotate(90deg); /* Đổi biểu tượng khi mở */
+        }
+        
+        /* CSS CHO TRẠNG THÁI "KHÓA" */
+        summary.disabled {
+            opacity: 0.6;
+            cursor: not-allowed;
+            color: #999;
+            border-bottom-color: #ccc;
+        }
+        summary.disabled::before {
+            content: '🔒 '; /* Biểu tượng khóa */
+            transform: rotate(0deg) !important;
+        }
+        
+        .loading-placeholder {
+            font-style: italic;
+            color: #777;
+            padding: 20px;
+            text-align: center;
+        }
+        
+        .gallery-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+            gap: 20px;
+            margin-top: 20px;
+        }
+        .gallery-item {
+            border: 1px solid var(--border-color);
+            border-radius: 8px;
+            box-shadow: 0 2px 5px rgba(0,0,0,0.05);
+            background-color: #fdfdfd;
+            overflow: hidden;
+        }
+        .gallery-item h3 {
+            font-size: 1.1em;
+            margin: 0;
+            padding: 12px 15px;
+            background-color: #f9f9f9;
+            border-bottom: 1px solid var(--border-color);
+        }
+        .gallery-item canvas {
+            width: 100%;
+            height: auto;
+            display: block;
+            background-color: #f0f0f0;
+        }
+        .note {
+            background-color: #fff3cd;
+            border: 1px solid #ffeeba;
+            color: #856404;
+            padding: 15px;
+            border-radius: 8px;
+            margin-top: 20px;
+        }
+        button {
+            font-size: 14px;
+            padding: 10px 15px;
+            border-radius: 6px;
+            border: none;
+            cursor: pointer;
+            font-weight: bold;
+        }
+        button#btnDownloadZip {
+            background-color: #e63946;
+            color: white;
+        }
+        button:disabled {
+            background-color: #a0a0a0;
+            cursor: not-allowed;
+        }
+        /* CSS cho phần giải thích */
+        .explanation {
+             padding: 20px;
+             line-height: 1.6;
+        }
+        .explanation pre {
+            background-color: #eee;
+            padding: 15px;
+            border-radius: 5px;
+            overflow-x: auto;
+            font-family: Consolas, "Courier New", monospace;
+        }
+        .explanation ul {
+            line-height: 1.6;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="header">
+            <input type="file" id="fileInput" accept="image/*" />
+            <button id="btnDownloadZip" disabled>Tải về Bộ ảnh (ZIP)</button>
+            <span id="status">Vui lòng tải ảnh lên...</span>
+        </div>
+
+        <div class="instructions">
+            <h3>Chỉ dẫn:</h3>
+            <p>Vui lòng nhấp vào các mục xử lý theo đúng thứ tự từ 1 đến 4.</p>
+            <p class="warning">CẢNH BÁO: Nếu không bấm đúng thứ tự, chu trình xử lý (đặc biệt là Mục 3) sẽ bị lỗi. Bạn BẮT BUỘC phải tải lại ảnh và bắt đầu lại từ Mục 1.</p>
+        </div>
+
+        <details class="gallery-section" id="section-filters">
+            <summary id="summary-filters" onclick="runGenerator('filters')">1. Lọc & Tăng cường (Chương 1,2)</summary>
+            <div class="loading-placeholder">Nhấp vào tiêu đề để tạo ảnh...</div>
+            <div class="gallery-grid" style="display: none;">
+                <div class="gallery-item"><h3>Ảnh Gốc</h3><canvas id="canvas-f-orig"></canvas></div>
+                <div class="gallery-item"><h3>Ảnh Xám</h3><canvas id="canvas-f-gray"></canvas></div>
+                <div class="gallery-item"><h3>1. Âm bản (Negative)</h3><canvas id="canvas-f-neg"></canvas></div>
+                <div class="gallery-item"><h3>2. Cân bằng Histogram</h3><canvas id="canvas-f-eq"></canvas></div>
+                <div class="gallery-item"><h3>3. Biến đổi Logarit</h3><canvas id="canvas-f-log"></canvas></div>
+                <div class="gallery-item"><h3>4. Lọc Trung bình (3x3)</h3><canvas id="canvas-f-mean"></canvas></div>
+                <div class="gallery-item"><h3>5. Lọc Trung vị (3x3)</h3><canvas id="canvas-f-median"></canvas></div>
+                <div class="gallery-item"><h3>6. Làm mờ Gaussian (3x3)</h3><canvas id="canvas-f-gauss"></canvas></div>
+                <div class="gallery-item"><h3>7. Làm nét (Laplacian)</h3><canvas id="canvas-f-sharp"></canvas></div>
+            </div>
+        </details>
+
+        <details class="gallery-section" id="section-otsu">
+            <summary id="summary-otsu" class="disabled" onclick="runGenerator('otsu')">2. Phân ngưỡng Otsu (Chương 5)</summary>
+            <div class="loading-placeholder">Mục này bị khóa. Vui lòng hoàn thành Mục 1.</div>
+            <div class="gallery-grid" style="display: none;">
+                <div class="gallery-item"><h3>Ảnh Xám</h3><canvas id="canvas-o-gray"></canvas></div>
+                <div class="gallery-item"><h3>Kết quả Otsu (Nhị phân)</h3><canvas id="canvas-o-binary"></canvas></div>
+            </div>
+        </details>
+
+        <details class="gallery-section" id="section-morpho">
+            <summary id="summary-morpho" class="disabled" onclick="runGenerator('morpho')">3. Hình thái học (Chương 4)</summary>
+            <div class="note"><b>Lưu ý:</b> Chạy trên kết quả của "Phân ngưỡng Otsu".</div>
+            <div class="loading-placeholder">Mục này bị khóa. Vui lòng hoàn thành Mục 2.</div>
+            <div class="gallery-grid" style="display: none;">
+                <div class="gallery-item"><h3>Ảnh Nhị phân (Đầu vào)</h3><canvas id="canvas-m-binary"></canvas></div>
+                <div class="gallery-item"><h3>1. Phép Co (Cross 3x3)</h3><canvas id="canvas-m-erode"></canvas></div>
+                <div class="gallery-item"><h3>2. Phép Giãn (Cross 3x3)</h3><canvas id="canvas-m-dilate"></canvas></div>
+                <div class="gallery-item"><h3>3. Phép Mở (Cross 3x3)</h3><canvas id="canvas-m-open"></canvas></div>
+                <div class="gallery-item"><h3>4. Phép Đóng (Cross 3x3)</h3><canvas id="canvas-m-close"></canvas></div>
+                <div class="gallery-item"><h3>5. Gradient (Cross 3x3)</h3><canvas id="canvas-m-grad"></canvas></div>
+                <div class="gallery-item"><h3>6. Tách biên</h3><canvas id="canvas-m-boundary"></canvas></div>
+                <div class="gallery-item"><h3>7. Top Hat (Cross 3x3)</h3><canvas id="canvas-m-tophat"></canvas></div>
+                <div class="gallery-item"><h3>8. Black Hat (Cross 3x3)</h3><canvas id="canvas-m-blackhat"></canvas></div>
+            </div>
+        </details>
+
+        <details class="gallery-section" id="section-canny">
+            <summary id="summary-canny" class="disabled" onclick="runGenerator('canny')">4. Dò biên Canny (Chương 5)</summary>
+            <div class="loading-placeholder">Mục này bị khóa. Vui lòng hoàn thành Mục 3.</div>
+            <div class="gallery-grid" style="display: none;">
+                <div class="gallery-item"><h3>Ảnh Xám</h3><canvas id="canvas-c-gray"></canvas></div>
+                <div class="gallery-item"><h3>Ảnh Mờ (3x3)</h3><canvas id="canvas-c-blur"></canvas></div>
+                <div class="gallery-item"><h3>Canny (Ngưỡng 50, 150)</h3><canvas id="canvas-c-manual"></canvas></div>
+                <div class="gallery-item"><h3>Canny (Tự động Otsu)</h3><canvas id="canvas-c-auto"></canvas></div>
+            </div>
+        </details>
+
+        <details class="gallery-section" id="section-explanation">
+            <summary onclick="runGenerator('explanation')">Giải thích Code & Thuật toán</summary>
+            <div class="explanation" style="display: none;">
+                <p>Phần này giải thích các thuật toán chính được sử dụng trong các mục trên, đặc biệt là sự kết hợp của chúng.</p>
+                
+                <h3>A. Lọc & Tăng cường (Chương 1,2)</h3>
+                <pre>// Sửa lỗi Logarit
+rgb.convertTo(logSrc, cv.CV_32F); 
+const ones3 = cv.Mat.ones(rgb.rows, rgb.cols, cv.CV_32FC3);
+cv.add(logSrc, ones3, logSrc);    // logSrc = r + 1
+cv.log(logSrc, log);              // log = ln(r + 1)
+const c = 255.0 / Math.log(1.0 + 255.0); // c = 255 / ln(256)
+log.convertTo(log, cv.CV_32F, c); // Áp dụng: S = c * log
+log.convertTo(log, cv.CV_8U);</pre>
+                <ul>
+                    <li><b>Âm bản (Negative):</b> <code>cv.bitwise_not(rgb, neg);</code> - Đảo ngược giá trị 3 kênh RGB (255-r, 255-g, 255-b).</li>
+                    <li><b>Cân bằng Histogram:</b> <code>cv.equalizeHist(gray, eq);</code> - Phân bố lại cường độ ảnh xám để tăng độ tương phản.</li>
+                    <li><b>Logarit:</b> Đã sửa lại để dùng công thức <code>S = c * log(1 + r)</code> thay vì <code>normalize</code>, giải quyết lỗi ảnh bị đen.</li>
+                    <li><b>Các bộ lọc không gian:</b> <code>cv.blur</code>, <code>cv.medianBlur</code>, <code>cv.GaussianBlur</code> - Đã "chuẩn hóa" về dùng kernel <b>3x3</b>, khớp với logic gốc của bạn.</li>
+                </ul>
+
+                <h3>B. Hình thái học (Chương 4)</h3>
+                <pre>// Chuẩn hóa Kernel (Lọc)
+let kernel = cv.getStructuringElement(cv.MORPH_CROSS, new cv.Size(3, 3));
+// ...
+cv.erode(src, erode, kernel);
+cv.dilate(src, dilate, kernel);
+</pre>
+                <ul>
+                    <li><b>Vấn đề:</b> Các phiên bản trước dùng <code>cv.Mat.ones(3, 3)</code> (kernel vuông 9 điểm).</li>
+                    <li><b>Bản sửa lỗi (Chuẩn hóa):</b> Chúng ta dùng <code>cv.getStructuringElement(cv.MORPH_CROSS, new cv.Size(3, 3))</code>. Thao tác này tạo ra một kernel <b>hình chữ thập 3x3</b> (5 điểm), khớp chính xác với logic kiểm tra lân cận <code>(color[1], color[3], color[4], color[5], color[7])</code> trong file <code>Processing.java</code> của bạn.</li>
+                    <li><b>Tách biên:</b> <code>cv.subtract(src, erode, boundary);</code> - Thực hiện công thức <code>Biên = Ảnh_gốc - Ảnh_bị_co</code>.</li>
+                </ul>
+    
+                <h3>C. Dò biên Canny Tự động (Chương 5 + 4)</h3>
+                <pre>// Dùng Otsu (Chương 5) để tìm ngưỡng cao
+let otsuThresh = cv.threshold(blurred, tempOtsu, 0, 255, cv.THRESH_BINARY | cv.THRESH_OTSU);
+let highThresh = otsuThresh;
+let lowThresh = otsuThresh * 0.5;
+// Chạy Canny (Chương 5 + 4)
+cv.Canny(blurred, processed, lowThresh, highThresh);</pre>
+                <ul>
+                    <li><b>Khái niệm (Chương 5 - Phân đoạn):</b> Canny là thuật toán dò biên (một dạng phân đoạn) mạnh mẽ nhất.
+                        <ul>
+                            <li>Nó tự động chạy <b>Sobel</b> (giống <code>sobelFilter</code>) để tính toán "độ dốc" (gradient) của biên.</li>
+                            <li>Nó tự động làm "mỏng" biên (Non-maximum Suppression).</li>
+                        </ul>
+                    </li>
+                    <li><b>Cải tiến (Kết hợp Otsu - Chương 5):</b>
+                        <ul>
+                            <li>Thay vì dùng ngưỡng cố định, phiên bản này chạy thuật toán <b>Otsu</b> (<code>cv.threshold</code>) trên ảnh mờ để tìm ra ngưỡng <code>otsuThresh</code>.</li>
+                            <li>Đây là ngưỡng "lý tưởng" để tách nền và vật. Chúng ta dùng nó làm **Ngưỡng Cao** (High Threshold).</li>
+                            <li>Chúng ta đặt **Ngưỡng Thấp** (Low Threshold) = 50% ngưỡng cao.</li>
+                        </ul>
+                    </li>
+                    <li><b>Khái niệm (Chương 4 - Hình thái học):</b>
+                        <ul>
+                            <li>Canny dùng 2 ngưỡng này để thực hiện "Phân ngưỡng Hysteresis", một kỹ thuật rất giống các phép toán hình thái học.</li>
+                            <li>Nó tìm các pixel "biên mạnh" (giá trị > <code>highThresh</code>).</li>
+                            <li>Sau đó, nó "nối liền" (giống phép <b>Dilation</b>) các pixel "biên yếu" (giá trị > <code>lowThresh</code>) vào các biên mạnh đó.</li>
+                            <li><b>Kết quả:</b> Chỉ các đường biên liên tục được giữ lại. Các đốm nhiễu (biên yếu nhưng không nối vào đâu) sẽ bị xóa.</li>
+                        </ul>
+                    </li>
+                </ul>
+            </div>
+        </details>
+    </div>
+
+    <script type="text/javascript">
+        // Biến toàn cục
+        let g_origImg = null;
+        let g_binaryImg = null; // Vẫn cần lưu ảnh Otsu để cho mục 3
+        const statusLabel = document.getElementById('status');
+        const fileInput = document.getElementById('fileInput');
+        const btnDownloadZip = document.getElementById('btnDownloadZip');
+        let g_isCvReady = false;
+        
+        // Cờ theo dõi các mục đã được tạo
+        let g_generated = {
+            filters: false,
+            otsu: false,
+            morpho: false,
+            canny: false
+        };
+        
+        // Biến DOM cho các Tiêu đề (Summary)
+        let sumFilters, sumOtsu, sumMorpho, sumCanny;
+
+        // ==== KHỞI ĐỘNG ====
+        window.onload = function() {
+            // Lấy các element
+            sumFilters = document.getElementById('summary-filters');
+            sumOtsu = document.getElementById('summary-otsu');
+            sumMorpho = document.getElementById('summary-morpho');
+            sumCanny = document.getElementById('summary-canny');
+            
+            if (typeof cv !== 'undefined' && typeof JSZip !== 'undefined' && typeof saveAs !== 'undefined') {
+                cv['onRuntimeInitialized'] = () => {
+                    g_isCvReady = true;
+                    statusLabel.innerHTML = 'Sẵn sàng. Vui lòng tải ảnh lên.';
+                    statusLabel.style.color = '#005f73';
+                };
+            } else {
+                statusLabel.innerHTML = 'Lỗi! Không thể tải thư viện (opencv, jszip, filesaver).';
+                statusLabel.style.color = 'red';
+            }
+        };
+        
+        // ==== HÀM KHÓA/MỞ KHÓA GIAO DIỆN ====
+        function setSectionLock(sectionId, disabled) {
+            let summary;
+            switch(sectionId) {
+                case 'filters': summary = sumFilters; break;
+                case 'otsu':    summary = sumOtsu; break;
+                case 'morpho':  summary = sumMorpho; break;
+                case 'canny':   summary = sumCanny; break;
+                default: return;
+            }
+            summary.classList.toggle('disabled', disabled);
+            // Cập nhật placeholder
+            const placeholder = document.getElementById(`section-${sectionId}`).querySelector('.loading-placeholder');
+            if (disabled) {
+                let msg = 'Mục này bị khóa.';
+                if (sectionId === 'otsu') msg = 'Mục này bị khóa. Vui lòng hoàn thành Mục 1.';
+                if (sectionId === 'morpho') msg = 'Mục này bị khóa. Vui lòng hoàn thành Mục 2.';
+                if (sectionId === 'canny') msg = 'Mục này bị khóa. Vui lòng hoàn thành Mục 3.';
+                placeholder.textContent = msg;
+            } else {
+                placeholder.textContent = 'Nhấp vào tiêu đề để tạo ảnh...';
+            }
+        }
+
+        // ==== TẢI ẢNH ====
+        fileInput.addEventListener('change', (e) => {
+            if (!g_isCvReady) return;
+            const file = e.target.files[0];
+            if (!file) return;
+
+            const reader = new FileReader();
+            reader.onload = (event) => {
+                const imgElement = new Image();
+                imgElement.src = event.target.result;
+                imgElement.onload = () => {
+                    if (g_origImg) g_origImg.delete();
+                    if (g_binaryImg) g_binaryImg.delete(); g_binaryImg = null;
+                    
+                    g_origImg = cv.imread(imgElement);
+                    statusLabel.innerHTML = `Đã tải: ${file.name}. Vui lòng xử lý Mục 1.`;
+                    statusLabel.style.color = 'green';
+                    btnDownloadZip.disabled = false;
+
+                    // Reset cờ, đóng các tab và xóa nội dung
+                    Object.keys(g_generated).forEach(key => {
+                        g_generated[key] = false;
+                        const section = document.getElementById(`section-${key}`);
+                        if (section) {
+                            section.removeAttribute('open');
+                            const grid = section.querySelector('.gallery-grid');
+                            const placeholder = section.querySelector('.loading-placeholder');
+                            if (grid) grid.style.display = 'none';
+                            if (placeholder) placeholder.style.display = 'block';
+                        }
+                    });
+                    
+                    // THỰC THI LOGIC KHÓA
+                    setSectionLock('filters', false); // Mở khóa mục 1
+                    setSectionLock('otsu', true);
+                    setSectionLock('morpho', true);
+                    setSectionLock('canny', true);
+
+                    // Reset cả tab giải thích
+                    const expSection = document.getElementById('section-explanation');
+                    expSection.removeAttribute('open');
+                    expSection.querySelector('.explanation').style.display = 'none';
+                }
+            };
+            reader.readAsDataURL(file);
+        });
+
+        // ==== HÀM ĐIỀU KHIỂN CHÍNH (TỐI ƯU RAM) ====
+        function runGenerator(sectionId) {
+            // Kiểm tra nếu bị khóa
+            const summary = document.getElementById(`summary-${sectionId}`);
+            if (summary && summary.classList.contains('disabled')) {
+                return; // Không làm gì nếu mục bị khóa
+            }
+            
+            // Mục giải thích
+            if (sectionId === 'explanation') {
+                const exp = document.getElementById('section-explanation');
+                exp.querySelector('.explanation').style.display = 'block';
+                return;
+            }
+            
+            if (!g_origImg || g_generated[sectionId]) {
+                return;
+            }
+
+            console.log(`Đang tạo mục: ${sectionId}`);
+            statusLabel.innerHTML = `Đang xử lý mục: ${sectionId}...`;
+            statusLabel.style.color = '#db7c26';
+
+            const section = document.getElementById(`section-${sectionId}`);
+            section.querySelector('.loading-placeholder').style.display = 'none';
+            section.querySelector('.gallery-grid').style.display = 'grid';
+
+            setTimeout(() => {
+                try {
+                    switch (sectionId) {
+                        case 'filters':
+                            generateFilters();
+                            setSectionLock('otsu', false); // Mở khóa mục 2
+                            break;
+                        case 'otsu':
+                            generateOtsu();
+                            setSectionLock('morpho', false); // Mở khóa mục 3
+                            break;
+                        case 'morpho':
+                            if (!g_generated['otsu']) {
+                                console.log("Phụ thuộc: đang chạy Otsu trước...");
+                                runGenerator('otsu'); // Chạy và đánh dấu
+                            }
+                            generateMorpho();
+                            setSectionLock('canny', false); // Mở khóa mục 4
+                            break;
+                        case 'canny':
+                            generateCanny();
+                            break;
+                    }
+                    g_generated[sectionId] = true;
+                    statusLabel.innerHTML = `Tải xong mục: ${sectionId}.`;
+                    statusLabel.style.color = '#0a9396';
+                } catch(e) {
+                    console.error(`Lỗi khi tạo mục ${sectionId}:`, e);
+                    statusLabel.innerHTML = `Lỗi khi xử lý: ${sectionId}!`;
+                    statusLabel.style.color = 'red';
+                }
+            }, 50);
+        }
+        
+        // ==== HÀM TẢI ZIP ====
+        async function runAllGenerators() {
+            // Chạy tuần tự để đảm bảo phụ thuộc
+            if (!g_generated['filters']) runGenerator('filters');
+            
+            if (!g_generated['otsu']) {
+                runGenerator('otsu');
+                await new Promise(resolve => setTimeout(resolve, 200)); 
+            }
+            if (!g_generated['morpho']) {
+                runGenerator('morpho');
+                await new Promise(resolve => setTimeout(resolve, 200));
+            }
+            if (!g_generated['canny']) {
+                runGenerator('canny');
+                await new Promise(resolve => setTimeout(resolve, 200));
+            }
+            
+            await new Promise(resolve => setTimeout(resolve, 500));
+        }
+
+        btnDownloadZip.addEventListener('click', async () => {
+            if (!g_origImg) {
+                alert("Chưa có ảnh để nén ZIP.");
+                return;
+            }
+            statusLabel.innerHTML = "Đang nén ZIP (sẽ chạy tất cả xử lý)...";
+            statusLabel.style.color = '#0a9396';
+            btnDownloadZip.disabled = true;
+
+            await runAllGenerators();
+
+            try {
+                const zip = new JSZip();
+                
+                const addCanvasToZip = (zipFolder, canvasId, fileName) => {
+                    const canvas = document.getElementById(canvasId);
+                    if (canvas && canvas.width > 0) {
+                        const dataURL = canvas.toDataURL('image/png');
+                        const base64Data = dataURL.split(',')[1];
+                        zipFolder.file(fileName, base64Data, { base64: true });
+                    }
+                };
+                
+                const f1 = zip.folder("1_Filters_Enhancement");
+                addCanvasToZip(f1, 'canvas-f-orig', '00_Original.png');
+                addCanvasToZip(f1, 'canvas-f-gray', '01_Grayscale.png');
+                addCanvasToZip(f1, 'canvas-f-neg', '02_Negative.png');
+                addCanvasToZip(f1, 'canvas-f-eq', '03_Equalized.png');
+                addCanvasToZip(f1, 'canvas-f-log', '04_Logarithmic.png');
+                addCanvasToZip(f1, 'canvas-f-mean', '05_Mean_Filter_3x3.png');
+                addCanvasToZip(f1, 'canvas-f-median', '06_Median_Filter_3x3.png');
+                addCanvasToZip(f1, 'canvas-f-gauss', '07_Gaussian_Blur_3x3.png');
+                addCanvasToZip(f1, 'canvas-f-sharp', '08_Sharpen.png');
+                
+                const f2 = zip.folder("2_Otsu_Threshold");
+                addCanvasToZip(f2, 'canvas-o-gray', '01_Grayscale.png');
+                addCanvasToZip(f2, 'canvas-o-binary', '02_Otsu_Binary.png');
+
+                const f3 = zip.folder("3_Morphology");
+                addCanvasToZip(f3, 'canvas-m-binary', '00_Input_Binary.png');
+                addCanvasToZip(f3, 'canvas-m-erode', '01_Erosion_Cross_3x3.png');
+                addCanvasToZip(f3, 'canvas-m-dilate', '02_Dilation_Cross_3x3.png');
+                addCanvasToZip(f3, 'canvas-m-open', '03_Opening_Cross_3x3.png');
+                addCanvasToZip(f3, 'canvas-m-close', '04_Closing_Cross_3x3.png');
+                addCanvasToZip(f3, 'canvas-m-grad', '05_Gradient_Cross_3x3.png');
+                addCanvasToZip(f3, 'canvas-m-boundary', '06_Boundary.png');
+                addCanvasToZip(f3, 'canvas-m-tophat', '07_TopHat_Cross_3x3.png');
+                addCanvasToZip(f3, 'canvas-m-blackhat', '08_BlackHat_Cross_3x3.png');
+
+                const f4 = zip.folder("4_Canny_Edge");
+                addCanvasToZip(f4, 'canvas-c-gray', '01_Grayscale.png');
+                addCanvasToZip(f4, 'canvas-c-blur', '02_Blurred_Input_3x3.png');
+                addCanvasToZip(f4, 'canvas-c-manual', '03_Canny_Manual.png');
+                addCanvasToZip(f4, 'canvas-c-auto', '04_Canny_Auto_Otsu.png');
+
+                const content = await zip.generateAsync({ type: "blob" });
+                saveAs(content, "BoAnhXuLy.zip");
+
+                statusLabel.innerHTML = "Đã tải ZIP thành công!";
+                statusLabel.style.color = 'green';
+            } catch(e) {
+                console.error(e);
+                statusLabel.innerHTML = "Lỗi khi nén ZIP!";
+                statusLabel.style.color = 'red';
+            } finally {
+                btnDownloadZip.disabled = false;
+            }
+        });
+
+        // ==== CÁC HÀM TẠO ẢNH (SỬA LỖI LOGARIT + THAM SỐ 3x3) ====
+
+        // Section 1: Lọc & Tăng cường (Chương 1,2)
+        function generateFilters() {
+            let src = g_origImg; 
+            let rgb = new cv.Mat();
+            let gray = new cv.Mat(); let neg = new cv.Mat(); let eq = new cv.Mat();
+            let log = new cv.Mat(); let mean = new cv.Mat(); let median = new cv.Mat();
+            let gauss = new cv.Mat(); let sharp = new cv.Mat(); let lap = new cv.Mat();
+            
+            try {
+                cv.cvtColor(src, rgb, cv.COLOR_RGBA2RGB);
+                cv.cvtColor(src, gray, cv.COLOR_RGBA2GRAY, 0);
+
+                cv.imshow('canvas-f-orig', src);
+                cv.imshow('canvas-f-gray', gray);
+                
+                cv.bitwise_not(rgb, neg);
+                cv.imshow('canvas-f-neg', neg);
+
+                cv.equalizeHist(gray, eq);
+                cv.imshow('canvas-f-eq', eq);
+
+                // === SỬA LỖI LOGARIT: Dùng công thức c * log(1+r) ===
+                let logSrc = new cv.Mat();
+                rgb.convertTo(logSrc, cv.CV_32F); 
+                const ones3 = cv.Mat.ones(rgb.rows, rgb.cols, cv.CV_32FC3);
+                cv.add(logSrc, ones3, logSrc);    // logSrc = r + 1
+                cv.log(logSrc, log);              // log = ln(r + 1)
+                
+                // Tính hằng số c = 255 / ln(1 + 255)
+                const c = 255.0 / Math.log(1.0 + 255.0); 
+                
+                log.convertTo(log, cv.CV_32F, c); // Áp dụng: S = c * log
+                log.convertTo(log, cv.CV_8U);     // Chuyển về 8-bit
+                cv.imshow('canvas-f-log', log);
+                ones3.delete();
+                logSrc.delete();
+                
+                // === SỬA THAM SỐ: Dùng 3x3 (giống Processing.java) ===
+                cv.blur(rgb, mean, new cv.Size(3, 3));
+                cv.imshow('canvas-f-mean', mean);
+
+                // === SỬA THAM SỐ: Dùng ksize 3 ===
+                cv.medianBlur(rgb, median, 3);
+                cv.imshow('canvas-f-median', median);
+
+                // === SỬA THAM SỐ: Dùng 3x3 ===
+                cv.GaussianBlur(rgb, gauss, new cv.Size(3, 3), 0);
+                cv.imshow('canvas-f-gauss', gauss);
+                
+                cv.Laplacian(rgb, lap, cv.CV_8U, 1, 1, 0, cv.BORDER_DEFAULT);
+                cv.add(rgb, lap, sharp);
+                cv.imshow('canvas-f-sharp', sharp);
+
+            } catch (e) { 
+                console.error("Filter Error: " + e);
+            } finally {
+                rgb.delete(); gray.delete(); neg.delete(); eq.delete(); log.delete();
+                mean.delete(); median.delete(); gauss.delete();
+                sharp.delete(); lap.delete();
+            }
+        }
+
+        // Section 2: Phân ngưỡng Otsu (Chương 5)
+        function generateOtsu() {
+            let gray = new cv.Mat();
+            try {
+                cv.cvtColor(g_origImg, gray, cv.COLOR_RGBA2GRAY, 0);
+                
+                if (g_binaryImg) g_binaryImg.delete();
+                g_binaryImg = new cv.Mat();
+
+                cv.threshold(gray, g_binaryImg, 0, 255, cv.THRESH_BINARY | cv.THRESH_OTSU);
+
+                cv.imshow('canvas-o-gray', gray);
+                cv.imshow('canvas-o-binary', g_binaryImg);
+                
+            } catch (e) { console.error("Otsu Error: " + e);
+            } finally { gray.delete(); }
+        }
+
+        // Section 3: Hình thái học (Chương 4)
+        function generateMorpho() {
+            if (!g_binaryImg || g_binaryImg.empty()) {
+                console.warn("Morpho skipped: Otsu image not ready.");
+                return;
+            }
+            
+            let src = g_binaryImg;
+            cv.imshow('canvas-m-binary', src);
+            
+            // === CHUẨN HÓA: Dùng kernel Chữ Thập (giống Processing.java) ===
+            let kernel = cv.getStructuringElement(cv.MORPH_CROSS, new cv.Size(3, 3));
+            let erode = new cv.Mat(); let dilate = new cv.Mat();
+            let open = new cv.Mat(); let close = new cv.Mat(); let grad = new cv.Mat();
+            let boundary = new cv.Mat(); let tophat = new cv.Mat(); let blackhat = new cv.Mat();
+
+            try {
+                cv.erode(src, erode, kernel);
+                cv.imshow('canvas-m-erode', erode);
+
+                cv.dilate(src, dilate, kernel);
+                cv.imshow('canvas-m-dilate', dilate);
+
+                cv.morphologyEx(src, open, cv.MORPH_OPEN, kernel);
+                cv.imshow('canvas-m-open', open);
+
+                cv.morphologyEx(src, close, cv.MORPH_CLOSE, kernel);
+                cv.imshow('canvas-m-close', close);
+                
+                cv.morphologyEx(src, grad, cv.MORPH_GRADIENT, kernel);
+                cv.imshow('canvas-m-grad', grad);
+                
+                // Tách biên (A - (A co B))
+                cv.subtract(src, erode, boundary);
+                cv.imshow('canvas-m-boundary', boundary);
+                
+                cv.morphologyEx(src, tophat, cv.MORPH_TOPHAT, kernel);
+                cv.imshow('canvas-m-tophat', tophat);
+
+                cv.morphologyEx(src, blackhat, cv.MORPH_BLACKHAT, kernel);
+                cv.imshow('canvas-m-blackhat', blackhat);
+                
+            } catch (e) { console.error("Morpho Error: " + e);
+            } finally {
+                kernel.delete(); erode.delete(); dilate.delete();
+                open.delete(); close.delete(); grad.delete();
+                boundary.delete(); tophat.delete(); blackhat.delete();
+            }
+        }
+        
+        // Section 4: Dò biên Canny (Chương 5)
+        function generateCanny() {
+            let gray = new cv.Mat(); let blur = new cv.Mat();
+            let manual = new cv.Mat(); let auto = new cv.Mat();
+            let tempOtsu = new cv.Mat();
+            
+            try {
+                cv.cvtColor(g_origImg, gray, cv.COLOR_RGBA2GRAY, 0);
+                // === SỬA THAM SỐ: Dùng 3x3 ===
+                cv.GaussianBlur(gray, blur, new cv.Size(3, 3), 0);
+                
+                cv.imshow('canvas-c-gray', gray);
+                cv.imshow('canvas-c-blur', blur);
+                
+                cv.Canny(blur, manual, 50, 150);
+                cv.imshow('canvas-c-manual', manual);
+                
+                let otsuThresh = cv.threshold(blur, tempOtsu, 0, 255, cv.THRESH_BINARY | cv.THRESH_OTSU);
+                cv.Canny(blur, auto, otsuThresh * 0.5, otsuThresh);
+                cv.imshow('canvas-c-auto', auto);
+                
+            } catch(e) { console.error("Canny Error: " + e);
+            } finally {
+                gray.delete(); blur.delete(); manual.delete(); auto.delete(); tempOtsu.delete();
+            }
+        }
+        
+    </script>
+</body>
+</html>
